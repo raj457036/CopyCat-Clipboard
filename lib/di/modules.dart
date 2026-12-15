@@ -1,4 +1,5 @@
 import "package:android_background_clipboard/android_background_clipboard.dart";
+import "package:android_id/android_id.dart";
 import "package:clipboard/base/constants/strings/strings.dart";
 import "package:clipboard/base/data/isar/isar_database.dart";
 import "package:clipboard/base/data/isar/isar_database_service.dart";
@@ -7,6 +8,7 @@ import "package:clipboard/base/data/services/supabase_session_reader.dart";
 import "package:clipboard/base/domain/services/database_service.dart";
 import 'package:device_info_plus/device_info_plus.dart';
 import "package:flutter/foundation.dart";
+import "package:flutter/services.dart";
 import "package:focus_window/focus_window.dart";
 import "package:injectable/injectable.dart";
 import "package:isar_community/isar.dart";
@@ -17,6 +19,7 @@ import "package:shared_preferences/shared_preferences.dart";
 import "package:supabase_flutter/supabase_flutter.dart";
 import "package:tiny_storage/tiny_storage.dart";
 import "package:universal_io/io.dart";
+import "package:uuid/uuid.dart";
 
 @module
 abstract class RegisterModule {
@@ -103,12 +106,27 @@ abstract class RegisterModule {
   @Named("device_id")
   Future<String> deviceId(TinyStorage cache) async {
     const deviceIdKey = r"$$DEVICE_ID_KEY$$";
+
+    final cachedDeviceId = cache.get<String?>(deviceIdKey);
+    if (cachedDeviceId != null && cachedDeviceId.isNotEmpty) {
+      return cachedDeviceId;
+    }
+
     final deviceInfo = DeviceInfoPlugin();
 
     String? platformDeviceId;
 
     if (Platform.isAndroid) {
-      platformDeviceId = (await deviceInfo.androidInfo).id;
+      // ANDROID_ID (SSAID): unique per device + signing key, survives
+      // reinstalls. device_info_plus does not expose it; its `id` field is
+      // Build.ID, which is shared by all devices on the same firmware build.
+      try {
+        platformDeviceId = await const AndroidId().getId();
+      } on MissingPluginException {
+        debugPrint("Failed to get Android ID: MissingPluginException");
+      } on PlatformException catch (e) {
+        debugPrint("Failed to get Android ID: ${e.message}");
+      }
     } else if (Platform.isIOS) {
       platformDeviceId = (await deviceInfo.iosInfo).identifierForVendor;
     } else if (Platform.isMacOS) {
@@ -119,9 +137,12 @@ abstract class RegisterModule {
       platformDeviceId = (await deviceInfo.linuxInfo).machineId;
     }
 
-    String? deviceId_ = (platformDeviceId ?? cache.get<String?>(deviceIdKey));
+    final deviceId_ = (platformDeviceId != null && platformDeviceId.isNotEmpty)
+        ? platformDeviceId
+        : const Uuid().v4();
+    cache.set(deviceIdKey, deviceId_);
 
-    return deviceId_ ?? "unknown_device_id";
+    return deviceId_;
   }
 
   @LazySingleton()
